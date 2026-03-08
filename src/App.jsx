@@ -1214,7 +1214,7 @@ const SupplementCard = ({ item, onPriceLookup, onAddToShoppingList }) => (
   </div>
 );
 
-const RETAILERS = ["Amazon", "Walmart", "Target", "H-E-B", "Kroger", "Costco", "Instacart"];
+const RETAILERS = ["Amazon", "Walmart", "Target", "H-E-B", "Kroger", "Costco"];
 
 const callAnthropicWithTools = async (system, userMessage) => {
   const tools = [{ type: "web_search_20250305", name: "web_search" }];
@@ -1252,84 +1252,189 @@ const callAnthropicWithTools = async (system, userMessage) => {
   throw new Error("Max iterations reached");
 };
 
-const PriceLookupModal = ({ item, onClose }) => {
-  const [results, setResults] = useState(null);
-  const [loading, setLoading] = useState(false);
+const RETAILER_LABELS = {
+  "kroger": "Kroger", "king_soopers": "King Soopers", "smiths": "Smith's",
+  "heb": "H-E-B", "walmart": "Walmart", "costco": "Costco",
+  "target": "Target", "sprouts": "Sprouts", "wholefoodsmarket": "Whole Foods",
+  "amazon_fresh": "Amazon Fresh", "publix": "Publix", "safeway": "Safeway",
+};
 
+const PriceLookupModal = ({ item, onClose }) => {
+  const [tab, setTab] = useState("kroger"); // "kroger" | "web"
+  const [krogerData, setKrogerData] = useState(null);
+  const [webData, setWebData] = useState(null);
+  const [loading, setLoading] = useState({ kroger: false, web: false });
+  const [errors, setErrors] = useState({});
+
+  const fetchKroger = async () => {
+    setLoading(l => ({ ...l, kroger: true }));
+    try {
+      const res = await fetch("/api/kroger", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: item.name }),
+      });
+      const data = await res.json();
+      if (data.error) throw new Error(data.error);
+      setKrogerData(data);
+    } catch (e) {
+      setErrors(err => ({ ...err, kroger: e.message }));
+    }
+    setLoading(l => ({ ...l, kroger: false }));
+  };
+
+  const fetchWeb = async () => {
+    setLoading(l => ({ ...l, web: true }));
+    try {
+      const system = `You are a grocery price research assistant. The user is in Round Rock, Texas. Use web search to find current prices. Return ONLY valid JSON:
+{"retailers":[{"name":"Store","price":"$X.XX","unit":"per item","url":"https://...","inStock":true}],"priceRange":"$X-$X","localTip":"tip for Round Rock area"}`;
+      const text = await callAnthropicWithTools(system, `Find retail prices for: ${item.name}`);
+      const match = text.match(/\{[\s\S]*\}/);
+      if (!match) throw new Error("No results found");
+      setWebData(JSON.parse(match[0]));
+    } catch (e) {
+      setErrors(err => ({ ...err, web: e.message }));
+    }
+    setLoading(l => ({ ...l, web: false }));
+  };
+
+  // Auto-fetch Kroger on open
   useEffect(() => {
     if (!item) return;
-    setLoading(true);
-    setResults(null);
-    const doSearch = async () => {
-      try {
-        const system = `You are a grocery price research assistant. The user is in Round Rock, Texas (Austin area). Use web search to find current prices for the requested product at Amazon, Walmart, Target, H-E-B, Kroger, and Costco. After searching, respond with ONLY a valid JSON object — no markdown fences, no explanation. Use this exact structure:
-{"retailers":[{"name":"Retailer Name","price":"$X.XX","unit":"per item/oz/etc","url":"https://...","inStock":true,"note":"optional"}],"localTip":"tip for Round Rock/Austin area","priceRange":"$X - $X"}
-Include 4-6 retailers. Mark estimates as "~$X.XX est." if exact price unavailable.`;
-        const text = await callAnthropicWithTools(system, `Search for current retail prices for: ${item.name}. ${item.description || ""}`);
-        const match = text.match(/\{[\s\S]*\}/);
-        if (!match) throw new Error("No JSON found");
-        setResults(JSON.parse(match[0]));
-      } catch (e) {
-        setResults({ error: "Could not load live prices. Try retailer sites directly." });
-      }
-      setLoading(false);
-    };
-    doSearch();
+    fetchKroger();
   }, [item]);
 
   if (!item) return null;
+
+  const tabs = [
+    { id: "kroger", label: "🏪 Kroger", color: "#004990" },
+    { id: "web", label: "🌐 Web Search", color: "#1a1a2e" },
+  ];
+
+  const ProductRow = ({ p, url }) => {
+    const col = storeColors[p.retailer] || storeColors[RETAILER_LABELS[p.retailer]] || { bg: "#f8f8f8", accent: "#555", text: "#333" };
+    return (
+      <a href={url || p.url} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
+        <div style={{ background: col.bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${col.accent}22`, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 13, color: col.text, marginBottom: 2 }}>
+              {p.brand ? `${p.brand} · ` : ""}{p.name?.slice(0, 40)}{p.name?.length > 40 ? "…" : ""}
+            </div>
+            <div style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 11, color: "#888" }}>
+              {p.unit}{p.retailer ? ` · ${RETAILER_LABELS[p.retailer] || p.retailer}` : ""}
+            </div>
+          </div>
+          <div style={{ textAlign: "right", marginLeft: 12 }}>
+            {p.salePrice
+              ? <><div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 800, fontSize: 16, color: "#e53935" }}>{p.salePrice}</div>
+                  <div style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 11, color: "#aaa", textDecoration: "line-through" }}>{p.price}</div></>
+              : <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 800, fontSize: 16, color: col.accent }}>{p.price || "—"}</div>
+            }
+            <div style={{ fontSize: 10, fontFamily: "'DM Sans', sans-serif", color: p.inStock ? "#4CAF50" : "#e57373" }}>
+              {p.inStock ? "↗ In stock" : "Out of stock"}
+            </div>
+          </div>
+        </div>
+      </a>
+    );
+  };
+
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.65)", zIndex: 1100, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={onClose}>
-      <div style={{ background: "#fff", borderRadius: 24, maxWidth: 520, width: "100%", maxHeight: "90vh", overflow: "auto" }} onClick={e => e.stopPropagation()}>
-        <div style={{ background: "#1a1a2e", padding: "22px 24px 18px", position: "relative", borderRadius: "24px 24px 0 0" }}>
+      <div style={{ background: "#fff", borderRadius: 24, maxWidth: 540, width: "100%", maxHeight: "90vh", overflow: "hidden", display: "flex", flexDirection: "column" }} onClick={e => e.stopPropagation()}>
+
+        {/* Header */}
+        <div style={{ background: "#1a1a2e", padding: "20px 24px 0", borderRadius: "24px 24px 0 0", flexShrink: 0 }}>
           <button onClick={onClose} style={{ position: "absolute", top: 16, right: 16, background: "rgba(255,255,255,0.1)", border: "none", borderRadius: 50, width: 32, height: 32, cursor: "pointer", fontSize: 16, color: "#fff" }}>✕</button>
           <div style={{ fontSize: 11, color: "#FFD700", fontFamily: "'DM Sans', sans-serif", fontWeight: 700, letterSpacing: "0.1em", textTransform: "uppercase", marginBottom: 6 }}>🔍 Price Lookup</div>
-          <h3 style={{ margin: 0, fontFamily: "'Playfair Display', serif", fontSize: 20, color: "#fff" }}>{item.name}</h3>
-          <div style={{ fontSize: 12, color: "#888", fontFamily: "'DM Sans', sans-serif", marginTop: 4 }}>Round Rock, TX area · Major retailers</div>
+          <h3 style={{ margin: "0 0 14px", fontFamily: "'Playfair Display', serif", fontSize: 18, color: "#fff" }}>{item.name}</h3>
+          {/* Source tabs */}
+          <div style={{ display: "flex", gap: 4 }}>
+            {tabs.map(t => (
+              <button key={t.id} onClick={() => { setTab(t.id); if (t.id === "web" && !webData && !loading.web && !errors.web) fetchWeb(); }}
+                style={{ padding: "8px 14px", border: "none", borderRadius: "8px 8px 0 0", cursor: "pointer", fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 12,
+                  background: tab === t.id ? "#fff" : "rgba(255,255,255,0.08)",
+                  color: tab === t.id ? t.color : "#aaa",
+                }}>
+                {t.label}
+                {loading[t.id] && " ⏳"}
+              </button>
+            ))}
+          </div>
         </div>
-        <div style={{ padding: 24 }}>
-          {loading && (
-            <div style={{ textAlign: "center", padding: "32px 0" }}>
-              <div style={{ fontSize: 32, marginBottom: 12 }}>🔍</div>
-              <p style={{ fontFamily: "'DM Sans', sans-serif", color: "#555", fontSize: 14 }}>Searching retailer prices...</p>
-            </div>
-          )}
-          {results?.error && (
-            <p style={{ fontFamily: "'DM Sans', sans-serif", color: "#888", fontSize: 13, textAlign: "center", padding: "20px 0" }}>{results.error}</p>
-          )}
-          {results && !results.error && (
+
+        {/* Body */}
+        <div style={{ padding: 20, overflow: "auto", flex: 1 }}>
+
+          {/* ── KROGER TAB ── */}
+          {tab === "kroger" && (
             <>
-              {results.priceRange && (
-                <div style={{ background: "#f0f9f0", borderRadius: 10, padding: "10px 14px", marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#555" }}>Price range</span>
-                  <span style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 18, fontWeight: 800, color: "#2E7D32" }}>{results.priceRange}</span>
+              {loading.kroger && <div style={{ textAlign: "center", padding: "32px 0", color: "#888", fontFamily: "'DM Sans', sans-serif" }}>⏳ Checking Kroger prices...</div>}
+              {errors.kroger && (
+                <div style={{ background: "#fff3f3", borderRadius: 10, padding: 16, marginBottom: 12 }}>
+                  <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#c62828", margin: "0 0 8px" }}>⚠️ Kroger API not configured yet.</p>
+                  <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 12, color: "#888", margin: 0 }}>Add <strong>KROGER_CLIENT_ID</strong> and <strong>KROGER_CLIENT_SECRET</strong> to your Vercel environment variables. Get them free at <a href="https://developer.kroger.com" target="_blank" rel="noopener noreferrer" style={{ color: "#004990" }}>developer.kroger.com</a>.</p>
                 </div>
               )}
-              <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 16 }}>
-                {results.retailers?.map((r, i) => {
-                  const col = storeColors[r.name] || { bg: "#f8f8f8", accent: "#555", text: "#333" };
-                  return (
-                    <a key={i} href={r.url} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
-                      <div style={{ background: col.bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${col.accent}22`, display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer" }}>
-                        <div>
-                          <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 14, color: col.text }}>{r.name}</div>
-                          <div style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 11, color: "#888", marginTop: 2 }}>{r.unit}{r.note ? ` · ${r.note}` : ""}</div>
-                        </div>
-                        <div style={{ textAlign: "right" }}>
-                          <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 800, fontSize: 18, color: col.accent }}>{r.price}</div>
-                          {r.inStock === false && <div style={{ fontSize: 10, color: "#e57373", fontFamily: "'DM Sans', sans-serif" }}>Out of stock</div>}
-                          {r.inStock === true && <div style={{ fontSize: 10, color: "#4CAF50", fontFamily: "'DM Sans', sans-serif" }}>↗ In stock</div>}
-                        </div>
-                      </div>
-                    </a>
-                  );
-                })}
-              </div>
-              {results.localTip && (
-                <div style={{ background: "#fffde7", borderRadius: 10, padding: "12px 16px", borderLeft: "3px solid #FFD700" }}>
-                  <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 12, color: "#555", marginBottom: 4 }}>📍 Local tip (Round Rock / Austin)</div>
-                  <p style={{ margin: 0, fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#444", lineHeight: 1.5 }}>{results.localTip}</p>
+              {krogerData?.products?.length > 0 && (
+                <>
+                  <div style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 12, color: "#888", marginBottom: 12 }}>
+                    📍 Kroger · Round Rock, TX · {krogerData.products.length} results
+                  </div>
+                  {krogerData.products.map((p, i) => <ProductRow key={i} p={{ ...p, retailer: "Kroger" }} />)}
+                </>
+              )}
+              {krogerData?.products?.length === 0 && !loading.kroger && (
+                <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#888", textAlign: "center", padding: "24px 0" }}>No Kroger results for "{item.name}"</p>
+              )}
+            </>
+          )}
+
+
+          {/* ── WEB SEARCH TAB ── */}
+          {tab === "web" && (
+            <>
+              {loading.web && <div style={{ textAlign: "center", padding: "32px 0", color: "#888", fontFamily: "'DM Sans', sans-serif" }}>⏳ Searching the web for prices...</div>}
+              {errors.web && <p style={{ fontFamily: "'DM Sans', sans-serif", color: "#888", fontSize: 13, textAlign: "center", padding: "20px 0" }}>Could not load prices. Try again.</p>}
+              {!webData && !loading.web && !errors.web && (
+                <div style={{ textAlign: "center", padding: "32px 0" }}>
+                  <p style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#888", marginBottom: 16 }}>Search Amazon, Walmart, Target, H-E-B and more</p>
+                  <button onClick={fetchWeb} style={{ background: "#1a1a2e", color: "#FFD700", border: "none", borderRadius: 10, padding: "12px 24px", fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>🌐 Search Now</button>
                 </div>
+              )}
+              {webData && !webData.error && (
+                <>
+                  {webData.priceRange && (
+                    <div style={{ background: "#f0f9f0", borderRadius: 10, padding: "10px 14px", marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#555" }}>Price range</span>
+                      <span style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 18, fontWeight: 800, color: "#2E7D32" }}>{webData.priceRange}</span>
+                    </div>
+                  )}
+                  {webData.retailers?.map((r, i) => {
+                    const col = storeColors[r.name] || { bg: "#f8f8f8", accent: "#555", text: "#333" };
+                    return (
+                      <a key={i} href={r.url} target="_blank" rel="noopener noreferrer" style={{ textDecoration: "none" }}>
+                        <div style={{ background: col.bg, borderRadius: 12, padding: "12px 16px", border: `1px solid ${col.accent}22`, display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                          <div>
+                            <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 14, color: col.text }}>{r.name}</div>
+                            <div style={{ fontFamily: "'DM Sans', sans-serif", fontSize: 11, color: "#888" }}>{r.unit}{r.note ? ` · ${r.note}` : ""}</div>
+                          </div>
+                          <div style={{ textAlign: "right" }}>
+                            <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 800, fontSize: 18, color: col.accent }}>{r.price}</div>
+                            {r.inStock === false && <div style={{ fontSize: 10, color: "#e57373", fontFamily: "'DM Sans', sans-serif" }}>Out of stock</div>}
+                            {r.inStock === true && <div style={{ fontSize: 10, color: "#4CAF50", fontFamily: "'DM Sans', sans-serif" }}>↗ In stock</div>}
+                          </div>
+                        </div>
+                      </a>
+                    );
+                  })}
+                  {webData.localTip && (
+                    <div style={{ background: "#fffde7", borderRadius: 10, padding: "12px 16px", borderLeft: "3px solid #FFD700", marginTop: 8 }}>
+                      <div style={{ fontFamily: "'DM Sans', sans-serif", fontWeight: 700, fontSize: 12, color: "#555", marginBottom: 4 }}>📍 Local tip</div>
+                      <p style={{ margin: 0, fontFamily: "'DM Sans', sans-serif", fontSize: 13, color: "#444", lineHeight: 1.5 }}>{webData.localTip}</p>
+                    </div>
+                  )}
+                </>
               )}
             </>
           )}
